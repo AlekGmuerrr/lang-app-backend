@@ -8,7 +8,7 @@
     "watch": "tsc -w",
     "clean": "rimraf dist",
     "prestart": "npm run clean && npm run build",
-    "start": "func start",
+    "start": "func start --address 0.0.0.0 --cors *",
     "test": "echo \"No tests yet...\""
   },
   "dependencies": {

@@ -1,6 +1,7 @@
 import { app, HttpRequest, HttpResponseInit, InvocationContext } from "@azure/functions";
 
 const LANGUAGE_CODES: Record<string, string> = {
+  english: "en-US",
   spanish: "es-ES",
   french: "fr-FR",
   german: "de-DE",
