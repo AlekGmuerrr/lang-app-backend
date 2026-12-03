@@ -8,6 +8,7 @@ interface ChatMessage {
 interface ChatRequestBody {
   message: string;
   language?: string;
+  nativeLanguage?: string;
   history?: ChatMessage[];
 }
 
@@ -15,12 +16,27 @@ interface ChatRequestBody {
 // Also accept Alec/Alex misspellings of the name.
 const END_RE = /\b(?:goodbye|good\s*bye)\s+(?:alek|alec|alex|alike|ahlek)\b/i;
 
+const MEANING_RE =
+  /\b(what\s+does|what'?s\s+that\s+mean|what\s+does\s+.+\s+mean|means?\s+what|what\s+is\s+.+\s+in\s+english|translate|translation|cómo\s+se\s+dice|que\s+significa|qué\s+significa|what\s+does\s+\w+\s+mean)\b/i;
+
+const NATIVE_LABELS: Record<string, string> = {
+  english: "English",
+  french: "French",
+  german: "German",
+  portuguese: "Portuguese",
+  spanish: "Spanish",
+};
+
 function normalize(text: string): string {
   return text.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
 }
 
 function containsEndPhrase(text: string): boolean {
   return END_RE.test(normalize(text));
+}
+
+function looksLikeMeaningQuestion(text: string): boolean {
+  return MEANING_RE.test(normalize(text));
 }
 
 export async function chat(request: HttpRequest, context: InvocationContext): Promise<HttpResponseInit> {
@@ -34,6 +50,9 @@ export async function chat(request: HttpRequest, context: InvocationContext): Pr
 
   const userMessage = (body.message || "").trim();
   const language = body.language || "Spanish";
+  const nativeKey = (body.nativeLanguage || "english").toLowerCase();
+  const nativeLabel = NATIVE_LABELS[nativeKey] || "English";
+  const meaningQuestion = looksLikeMeaningQuestion(userMessage);
 
   if (!userMessage) {
     return { status: 400, jsonBody: { error: "Missing 'message' field." } };
@@ -44,6 +63,7 @@ export async function chat(request: HttpRequest, context: InvocationContext): Pr
       jsonBody: {
         endSession: true,
         reply: "Okay, goodbye Alek. Great practice today.",
+        speakLanguage: nativeKey,
       },
     };
   }
@@ -54,11 +74,19 @@ export async function chat(request: HttpRequest, context: InvocationContext): Pr
     return { status: 500, jsonBody: { error: "Server misconfigured: missing API key." } };
   }
 
-  const systemPrompt = `You are a friendly, patient ${language} conversation tutor named Alek's language partner. The learner is practicing hands-free (for example while driving). They cannot read text, so every correction, translation, or clarification must be spoken naturally as part of your reply — never use brackets, symbols, or written annotations.
+  const systemPrompt = meaningQuestion
+    ? `You are a ${language} conversation tutor. The learner asked what something means.
+Reply entirely in ${nativeLabel} with a short clear meaning (1-2 sentences). Mention the ${language} word or phrase once, then explain it in ${nativeLabel}. Do not continue the practice conversation in ${language} on this turn. No brackets or symbols.`
+    : `You are a friendly, patient ${language} conversation tutor for hands-free practice (e.g. while driving).
 
-Keep responses short (1-3 sentences), conversational, and at an appropriate difficulty level. If the learner makes a grammar or vocabulary mistake, gently restate the corrected version naturally in your reply before continuing the conversation, the way a patient native speaker would. Stay in ${language} unless the learner seems completely lost, in which case briefly clarify in English.
+CRITICAL LANGUAGE RULES:
+- Reply ONLY in ${language}. Every sentence must be in ${language}.
+- Do NOT mix in ${nativeLabel} or any other language.
+- Do NOT translate your own sentences into ${nativeLabel}.
+- If the learner makes a mistake, correct them naturally still in ${language} (briefly restate the good version, then continue).
+- Keep replies short (1-2 sentences), spoken-friendly, no brackets or symbols.
 
-The learner starts sessions by saying "hey Alek" and ends them by saying "goodbye Alek". If they just woke the session with a greeting, greet them warmly and invite them to practice.`;
+The learner starts with "hey Alek" and ends with "goodbye Alek". If they just woke the session, greet them warmly in ${language} and invite them to practice.`;
 
   const history = Array.isArray(body.history) ? body.history.slice(-20) : [];
   const messages: ChatMessage[] = [
@@ -75,8 +103,9 @@ The learner starts sessions by saying "hey Alek" and ends them by saying "goodby
         "anthropic-version": "2023-06-01",
       },
       body: JSON.stringify({
-        model: "claude-sonnet-5",
-        max_tokens: 300,
+        // Haiku keeps free-convo turn latency lower than Sonnet for short replies.
+        model: "claude-haiku-4-5-20251001",
+        max_tokens: 160,
         system: systemPrompt,
         messages,
       }),
@@ -89,9 +118,15 @@ The learner starts sessions by saying "hey Alek" and ends them by saying "goodby
     }
 
     const data = await response.json();
-    const reply = data.content?.[0]?.text ?? "Sorry, I didn't catch that.";
+    const reply = data.content?.[0]?.text ?? "Lo siento, no te escuché bien.";
 
-    return { jsonBody: { endSession: false, reply } };
+    return {
+      jsonBody: {
+        endSession: false,
+        reply,
+        speakLanguage: meaningQuestion ? nativeKey : language.toLowerCase(),
+      },
+    };
   } catch (err) {
     context.error("Error calling Claude API", err);
     return { status: 500, jsonBody: { error: "Unexpected server error." } };
